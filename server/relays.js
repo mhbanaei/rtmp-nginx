@@ -4,6 +4,16 @@ const { spawn } = require('node:child_process');
 const path = require('node:path');
 const { pushEvent, todayKey, isPlatformAllowed } = require('./db');
 
+/**
+ * External relaying is OFF unless RESTREAM_RELAYS=on.
+ *
+ * Relaying copies the ingested stream to another server (YouTube, Twitch, Aparat,
+ * custom RTMP), which means the server pays for a second full upload of every
+ * byte the publisher sends. This deployment must not generate that traffic, so
+ * no relay process is ever spawned and any running job is stopped immediately.
+ */
+const RELAYS_ENABLED = String(process.env.RESTREAM_RELAYS || 'off').trim().toLowerCase() === 'on';
+
 const FLUSH_MS = 2000;
 const RESTART_BASE_MS = 3000;
 const RESTART_MAX_MS = 15000;
@@ -88,6 +98,10 @@ class RelayManager {
     this.suppressed = new Set();
     this.timer = setInterval(() => this.flush(), FLUSH_MS);
     this.timer.unref?.();
+
+    if (!RELAYS_ENABLED) {
+      this.log('[relay] external relaying is DISABLED (RESTREAM_RELAYS is not "on"): no stream data leaves this server');
+    }
   }
 
   user(userId) {
@@ -151,6 +165,12 @@ class RelayManager {
 
   /** Reconcile the desired state of every destination with running jobs. */
   syncUser(userId) {
+    if (!RELAYS_ENABLED) {
+      for (const job of Array.from(this.jobs.values())) {
+        if (job.userId === userId) this.stopJob(job);
+      }
+      return;
+    }
     const user = this.user(userId);
     if (!user) {
       this.stopUser(userId, 'deleted');
@@ -223,6 +243,10 @@ class RelayManager {
   }
 
   launch(job) {
+    if (!RELAYS_ENABLED) {
+      this.dropJob(job);
+      return;
+    }
     const user = this.user(job.userId);
     if (!user) {
       this.dropJob(job);
@@ -449,6 +473,7 @@ class RelayManager {
   }
 
   shouldKeep(job) {
+    if (!RELAYS_ENABLED) return false;
     const user = this.user(job.userId);
     if (!user || !this.live.has(user.id) || user.status !== 'approved' || user.quotaBlocked) return false;
     if (this.suppressed.has(user.id)) return false;
@@ -638,4 +663,4 @@ class RelayManager {
   }
 }
 
-module.exports = { RelayManager, destinationUrl, isRtmpUrl, aparatTarget, APARAT_EVENT };
+module.exports = { RelayManager, destinationUrl, isRtmpUrl, aparatTarget, APARAT_EVENT, RELAYS_ENABLED };

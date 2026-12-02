@@ -24,8 +24,10 @@ const {
   requireAuth,
   requireAdmin
 } = require('./auth');
-const { RelayManager, isRtmpUrl, destinationUrl, aparatTarget } = require('./relays');
+const { RelayManager, isRtmpUrl, destinationUrl, aparatTarget, RELAYS_ENABLED } = require('./relays');
 const { IngestServer } = require('./ingest');
+const { HlsManager } = require('./hls');
+const { createHlsApp } = require('./hls-http');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const SESSION_DAYS = 7;
@@ -156,6 +158,16 @@ async function startServer(options = {}) {
   const logger = options.logger || console.log;
 
   let ingest;
+  let hls;
+  const viewerPassword = String(process.env.VIEWER_PASSWORD || '');
+
+  const viewerGate = (args) => {
+    if (!viewerPassword) return true;
+    const given = Buffer.from(String((args && (args.pass || args.password)) || ''));
+    const expected = Buffer.from(viewerPassword);
+    return given.length === expected.length && require('node:crypto').timingSafeEqual(given, expected);
+  };
+
   const manager = new RelayManager({
     store,
     ingestUrl: (user) => `rtmp://127.0.0.1:${ingest.port}/${ingest.app}/${user.streamKey}`,
@@ -179,13 +191,74 @@ async function startServer(options = {}) {
     app: process.env.RTMP_APP || 'live',
     logger,
     authorize,
+    authorizePlay: ({ key, args }) => {
+      const user = findUserByKey(store.read(), key);
+      if (!user) return { ok: false, reason: 'unknown stream key' };
+      if (user.status !== 'approved') return { ok: false, reason: 'account is not approved' };
+      if (!viewerGate(args)) return { ok: false, reason: 'viewer password required' };
+      return { ok: true, user };
+    },
     published: (streamKey, sessionId, session) => {
       const user = findUserByKey(store.read(), streamKey);
       if (user) manager.onPublish(user, sessionId, session);
+      // No HLS muxer is started here: it starts on the first viewer request.
     },
-    unpublished: (streamKey) => manager.onUnpublishByKey(streamKey)
+    unpublished: (streamKey) => {
+      hls?.stop(streamKey);
+      manager.onUnpublishByKey(streamKey);
+    }
   });
   await ingest.start();
+
+  hls = new HlsManager({
+    mediaDir: options.mediaDir || process.env.HLS_MEDIA_DIR || path.join(__dirname, '..', 'media'),
+    rtmpPort: ingest.port,
+    app: process.env.RTMP_APP || 'live',
+    logger,
+    // Playback data is produced only while a publisher is live AND a viewer asks.
+    isPublisherLive: (key) => {
+      const user = findUserByKey(store.read(), key);
+      return Boolean(user && manager.isLive(user.id));
+    }
+  });
+
+  // A crash or restart while publishing would otherwise leave a user marked as
+  // live forever. No publisher can be connected to a freshly started process.
+  const staleLive = store.mutate((db) => {
+    let cleared = 0;
+    for (const user of db.users) {
+      if (user.liveSince) {
+        user.liveSince = null;
+        cleared += 1;
+      }
+    }
+    return cleared;
+  });
+  if (staleLive) logger(`[ingest] cleared stale live flag on ${staleLive} account(s)`);
+
+  const hlsPort = Number(process.env.HLS_PORT || options.hlsPort || 8080);
+  let hlsServer = null;
+  const isPlayableKey = (key) => {
+    const user = findUserByKey(store.read(), key);
+    return Boolean(user && user.status === 'approved');
+  };
+  try {
+    const hlsApp = createHlsApp({
+      mediaDir: hls.mediaDir,
+      hls,
+      isPlayableKey,
+      viewerPassword,
+      publicDir: PUBLIC_DIR,
+      logger
+    });
+    hlsServer = await new Promise((resolve, reject) => {
+      const instance = hlsApp.listen(hlsPort, '0.0.0.0', () => resolve(instance));
+      instance.once('error', reject);
+    });
+    logger(`[hls] player + HLS listening on http://localhost:${hlsPort}`);
+  } catch (err) {
+    logger(`[hls] cannot listen on ${hlsPort}: ${err.message}. HLS is disabled; RTMP is unaffected.`);
+  }
 
   const app = express();
   app.set('trust proxy', 1);
@@ -240,6 +313,9 @@ async function startServer(options = {}) {
       ok: true,
       now: new Date().toISOString(),
       ingest: { port: ingest.port, running: ingest.running },
+      hls: { muxers: hls.jobs.size, port: hlsPort, running: Boolean(hlsServer) },
+      relaysEnabled: RELAYS_ENABLED,
+      viewerPassword: Boolean(viewerPassword),
       live: manager.live.size,
       relays: manager.jobs.size
     });
@@ -859,7 +935,9 @@ async function startServer(options = {}) {
 
   const close = async () => {
     manager.shutdown();
+    hls.shutdown();
     ingest.stop();
+    if (hlsServer) await new Promise((resolve) => hlsServer.close(resolve));
     await new Promise((resolve) => server.close(resolve));
   };
 

@@ -33,11 +33,12 @@ async function pickPort(preferred) {
 }
 
 class IngestServer {
-  constructor({ port, app = 'live', logger = console.log, authorize, published, unpublished }) {
+  constructor({ port, app = 'live', logger = console.log, authorize, authorizePlay, published, unpublished }) {
     this.requestedPort = Number(port) || 1935;
     this.app = app;
     this.logger = logger;
     this.authorize = authorize;
+    this.authorizePlay = authorizePlay;
     this.published = published;
     this.unpublished = unpublished;
     this.port = this.requestedPort;
@@ -46,14 +47,39 @@ class IngestServer {
   }
 
   attach(nms) {
-    // Only the local relay engine may read a publisher's stream. Playback from
-    // other hosts would expose a private stream without authentication.
-    nms.on('prePlay', (id) => {
+    // Local readers (the relay engine and the HLS muxer) are always allowed.
+    // Remote readers (VLC / any RTMP player) must present the stream key of an
+    // approved account and, when VIEWER_PASSWORD is set, the viewer password.
+    nms.on('prePlay', (id, streamPath, args) => {
+      let session = null;
       try {
-        const session = nms.getSession(id);
-        const ip = String((session && session.socket && session.socket.remoteAddress) || '');
-        const local = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
-        if (!local && session && typeof session.reject === 'function') session.reject();
+        session = nms.getSession(id);
+      } catch {
+        session = null;
+      }
+      const ip = String((session && session.socket && session.socket.remoteAddress) || '');
+      const local = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+      const key = String(streamPath || '').split('/').filter(Boolean).pop() || '';
+
+      let decision = { ok: local, reason: 'remote playback is not authorized' };
+      if (!local && typeof this.authorizePlay === 'function') {
+        try {
+          decision = this.authorizePlay({ key, streamPath, args: args || {}, ip }) || decision;
+        } catch (err) {
+          decision = { ok: false, reason: err.message };
+        }
+      }
+
+      if (decision && decision.ok) {
+        this.logger(`[ingest] playback allowed (${local ? 'local' : 'remote'}) for key "${key.slice(0, 10)}…"`);
+        return;
+      }
+
+      this.logger(
+        `[ingest] playback rejected for key "${key.slice(0, 10)}…": ${(decision && decision.reason) || 'unauthorized'}`
+      );
+      try {
+        if (session && typeof session.reject === 'function') session.reject();
       } catch {
         /* session already gone */
       }
