@@ -10,7 +10,7 @@
     "start": "node server/index.js",
     "dev": "node server/index.js",
     "cli": "node cli.js",
-    "release": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Export-Rtc.ps1"
+    "release": "node scripts/release.js"
   },
   "engines": {
     "node": ">=20"

@@ -6,6 +6,3 @@ __pycache__/
 *.pyc
 *.log
 .DS_Store
-media/
-backups/
-RTC/

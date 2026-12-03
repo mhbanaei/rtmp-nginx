@@ -183,6 +183,7 @@ function renderQuota(data) {
 function renderCredentials(data) {
   setText('streamServer', data.ingest.publishBase);
   setText('streamKey', data.user.streamKey);
+  setText('playUrl', `${data.ingest.publishBase}/${data.user.streamKey}`);
   setText('profileLink', `${window.location.origin}/u/${data.user.username}`);
 
   const note = $('ingestNote');
@@ -469,6 +470,7 @@ $('rotateKey').addEventListener('click', async () => {
   try {
     const result = await api('/api/stream/rotate', { method: 'POST' });
     setText('streamKey', result.streamKey);
+    setText('playUrl', `${result.streamKey ? `${state.data?.ingest?.publishBase || ''}/${result.streamKey}` : ''}`);
     toast('کلید پخش جدید ساخته شد.', 'ok');
     await load({ silent: true });
   } catch (err) {

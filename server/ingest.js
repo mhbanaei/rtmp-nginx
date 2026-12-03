@@ -38,7 +38,7 @@ class IngestServer {
     this.app = app;
     this.logger = logger;
     this.authorize = authorize;
-    this.authorizePlay = authorizePlay;
+    this.authorizePlay = authorizePlay || authorize;
     this.published = published;
     this.unpublished = unpublished;
     this.port = this.requestedPort;
@@ -47,39 +47,22 @@ class IngestServer {
   }
 
   attach(nms) {
-    // Local readers (the relay engine and the HLS muxer) are always allowed.
-    // Remote readers (VLC / any RTMP player) must present the stream key of an
-    // approved account and, when VIEWER_PASSWORD is set, the viewer password.
-    nms.on('prePlay', (id, streamPath, args) => {
-      let session = null;
+    // The local relay engine always reads the stream. Playback from other hosts
+    // (VLC, mpv, …) is allowed only for a stream key that belongs to an approved
+    // account, so the key keeps acting as the secret for watching the feed.
+    nms.on('prePlay', (id, streamPath) => {
       try {
-        session = nms.getSession(id);
-      } catch {
-        session = null;
-      }
-      const ip = String((session && session.socket && session.socket.remoteAddress) || '');
-      const local = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
-      const key = String(streamPath || '').split('/').filter(Boolean).pop() || '';
-
-      let decision = { ok: local, reason: 'remote playback is not authorized' };
-      if (!local && typeof this.authorizePlay === 'function') {
-        try {
-          decision = this.authorizePlay({ key, streamPath, args: args || {}, ip }) || decision;
-        } catch (err) {
-          decision = { ok: false, reason: err.message };
+        const session = nms.getSession(id);
+        const ip = String((session && session.socket && session.socket.remoteAddress) || '');
+        const local = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+        if (local) return;
+        const path = String(streamPath || (session && session.playStreamPath) || '');
+        const key = path.split('/').filter(Boolean).pop() || '';
+        const result = this.authorizePlay(key, path) || { ok: false, reason: 'no playback policy' };
+        if (!result.ok) {
+          this.logger(`[ingest] rejected playback for key "${key.slice(0, 10)}…": ${result.reason}`);
+          if (session && typeof session.reject === 'function') session.reject();
         }
-      }
-
-      if (decision && decision.ok) {
-        this.logger(`[ingest] playback allowed (${local ? 'local' : 'remote'}) for key "${key.slice(0, 10)}…"`);
-        return;
-      }
-
-      this.logger(
-        `[ingest] playback rejected for key "${key.slice(0, 10)}…": ${(decision && decision.reason) || 'unauthorized'}`
-      );
-      try {
-        if (session && typeof session.reject === 'function') session.reject();
       } catch {
         /* session already gone */
       }

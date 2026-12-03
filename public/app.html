@@ -140,7 +140,18 @@
           </div>
         </div>
 
-        <div class="cred-grid" style="margin-top: 10px; grid-template-columns: 1fr">
+        <div class="cred-grid" style="margin-top: 10px">
+          <div class="cred">
+            <div class="cred-top">
+              <span>لینک تماشا در VLC</span>
+              <span class="cred-actions">
+                <button class="mini-btn" data-copy-id="playUrl" title="کپی لینک تماشا">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1" /></svg>
+                </button>
+              </span>
+            </div>
+            <code id="playUrl">—</code>
+          </div>
           <div class="cred">
             <div class="cred-top">
               <span>لینک اختصاصی شما</span>
@@ -152,6 +163,11 @@
             </div>
             <code id="profileLink">—</code>
           </div>
+        </div>
+
+        <div class="stream-note">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9" /><path d="M12 8h.01M11 12h1v4h1" stroke-linecap="round" /></svg>
+          <span>برای تماشای پخش در VLC همین «لینک تماشا» را در Media ← Open Network Stream بگذارید. این لینک Stream Key شما را دارد؛ آن را با کسی که نباید پخش را ببیند به اشتراک نگذارید.</span>
         </div>
 
         <div id="ingestNote" class="stream-note">
